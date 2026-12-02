@@ -173,6 +173,7 @@ class ReleaseBuildTests(unittest.TestCase):
     def setUpClass(cls):
         release = yaml.safe_load((WORKFLOWS / 'release.yaml').read_text())
         cls.steps = release['jobs']['build']['steps']
+        cls.publish_steps = release['jobs']['publish']['steps']
 
     def test_goreleaser_uses_the_workflow_tag(self):
         step = next(step for step in self.steps if step.get('run', '').startswith('goreleaser release '))
@@ -227,6 +228,76 @@ data:
                 self.assertEqual((staged / name).read_bytes(), name.encode())
                 self.assertEqual(manifest[name], hashlib.sha256(name.encode()).hexdigest())
             self.assertEqual(output.read_text(), f'sha256={hashlib.sha256(manifest_data).hexdigest()}\n')
+
+    def test_public_checksums_verify_downloadable_release_assets(self):
+        build = next(step for step in self.steps if step.get('id') == 'manifest')
+        publish = self.publish_steps[-1]
+        archive = 'widget-linux-amd64.zip'
+        chart = 'widget-2.0.0.tgz'
+        sbom = 'widget.sbom.json'
+        changelog = 'CHANGELOG.md'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dist = root / 'dist'
+            dist.mkdir()
+            for name in (archive, chart, sbom, changelog, 'checksums.txt'):
+                (dist / name).write_text(name)
+            (dist / 'artifacts.json').write_text(json.dumps([{'type': 'SBOM', 'path': f'dist/{sbom}'}]))
+            output = root / 'output'
+            subprocess.run(['bash', '-e', '-c', build['run']], cwd=root, check=True,
+                           env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output), 'BINARIES': 'true'})
+            artifact = root / 'artifact'
+            (root / 'release-assets').rename(artifact)
+
+            # Model GitHub by copying only the filenames passed as upload arguments.
+            gh = root / 'gh'
+            gh.write_text("""#!/bin/bash
+set -e
+case "$1 $2" in
+    'release view') exit 1 ;;
+    'api '*) echo '[]' ;;
+    'release create')
+        while [[ "$1" != --notes-file ]]; do shift; done
+        test "$2" = artifact/CHANGELOG.md
+        test "$3" = --
+        shift 3
+        mkdir public
+        cp -- "$@" public/
+        ;;
+    *) exit 2 ;;
+esac
+""")
+            gh.chmod(0o755)
+            env = {'PATH': f'{root}:{os.environ["PATH"]}', 'VERSION': '2.0.0', 'GITHUB_REF': 'refs/tags/v2.0.0',
+                   'GITHUB_RELEASE': 'true', 'GITHUB_REPOSITORY': 'owner/widget', 'CHART_PATH': '', 'IMAGE': '',
+                   'MANIFEST_SHA256': output.read_text().strip().removeprefix('sha256=')}
+            publish_command = ['bash', '-e', '-c', publish['run']]
+            (artifact / changelog).write_text('tampered notes')
+            result = subprocess.run(publish_command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Artifact checksum does not match build job output', result.stderr)
+            self.assertFalse((root / 'public').exists())
+
+            (artifact / changelog).write_text(changelog)
+            subprocess.run(publish_command, cwd=root, env=env, check=True)
+            public = root / 'public'
+            self.assertEqual({path.name for path in public.iterdir()}, {archive, chart, sbom, 'checksums.txt', 'SHA256SUMS'})
+            result = subprocess.run(['sha256sum', '--check', 'SHA256SUMS'], cwd=public, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(set(result.stdout.splitlines()), {f'{name}: OK' for name in (archive, chart, sbom)})
+
+    def test_manifest_omits_public_checksums_for_notes_only(self):
+        step = next(step for step in self.steps if step.get('id') == 'manifest')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dist').mkdir()
+            (root / 'dist/CHANGELOG.md').write_text('Release notes')
+            subprocess.run(['bash', '-e', '-c', step['run']], cwd=root, check=True,
+                           env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(root / 'output')})
+            staged = root / 'release-assets'
+            manifest = json.loads((staged / 'manifest.json').read_text())
+            self.assertEqual(manifest, {'CHANGELOG.md': hashlib.sha256(b'Release notes').hexdigest()})
+            self.assertFalse((staged / 'SHA256SUMS').exists())
 
     def test_manifest_includes_goreleaser_sbom_outputs(self):
         step = next(step for step in self.steps if step.get('id') == 'manifest')
