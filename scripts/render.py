@@ -302,8 +302,9 @@ for name, path in paths.items():
     shutil.copyfile(path, dest / name)
     with path.open('rb') as stream:
         manifest[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
-if manifest:
-    checksums = ''.join(f'{digest}  {name}\\n' for name, digest in sorted(manifest.items()) if name != 'checksums.txt')
+checksums = ''.join(f'{digest}  {name}\\n' for name, digest in sorted(manifest.items())
+                    if name not in ('checksums.txt', 'CHANGELOG.md'))
+if checksums:
     (dest / 'SHA256SUMS').write_text(checksums)
     manifest['SHA256SUMS'] = hashlib.sha256(checksums.encode()).hexdigest()
 data = json.dumps(manifest, sort_keys=True).encode()
