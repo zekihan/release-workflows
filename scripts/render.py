@@ -197,7 +197,8 @@ image = {
                       action('qemu', **{'if': '${{ inputs.qemu }}'}), action('buildx'),
                       action('build', **{'with': {
                           'context': '${{ inputs.context }}', 'platforms': '${{ inputs.platforms }}', 'push': False,
-                          'outputs': 'type=oci,dest=${{ runner.temp }}/image.tar',
+                          'outputs': ("type=oci,dest=${{ runner.temp }}/image.tar,compression=gzip,"
+                                      "force-compression=${{ inputs.smoke-command != 'true' }}"),
                           'build-args': 'VERSION=${{ inputs.version || github.sha }}',
                           'labels': 'org.opencontainers.image.revision=${{ github.sha }}\norg.opencontainers.image.version=${{ inputs.version || github.sha }}\nio.zekihan.build-inputs=${{ inputs.fingerprint }}\n',
                           'cache-from': 'type=gha,scope=${{ inputs.image }}', 'cache-to': 'type=gha,mode=max,scope=${{ inputs.image }}'}}),

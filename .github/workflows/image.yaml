@@ -97,7 +97,8 @@ jobs:
         context: ${{ inputs.context }}
         platforms: ${{ inputs.native-arm && 'linux/amd64' || inputs.platforms }}
         push: false
-        outputs: type=oci,dest=${{ runner.temp }}/image.tar
+        outputs: type=oci,dest=${{ runner.temp }}/image.tar,compression=gzip,force-compression=${{ inputs.smoke-command !=
+          'true' }}
         build-args: VERSION=${{ inputs.version || github.sha }}
         labels: |
           org.opencontainers.image.revision=${{ github.sha }}
@@ -785,7 +786,8 @@ jobs:
         context: ${{ inputs.context }}
         platforms: linux/arm64
         push: false
-        outputs: type=oci,dest=${{ runner.temp }}/image.tar
+        outputs: type=oci,dest=${{ runner.temp }}/image.tar,compression=gzip,force-compression=${{ inputs.smoke-command !=
+          'true' }}
         build-args: VERSION=${{ inputs.version || github.sha }}
         labels: |
           org.opencontainers.image.revision=${{ github.sha }}

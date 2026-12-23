@@ -43,6 +43,17 @@ class WorkflowConditionTests(unittest.TestCase):
                             if step.get('uses', '').startswith('goreleaser/goreleaser-action@'))
                 self.assertEqual(step['if'], '${{ ' + condition + ' }}')
 
+    def test_image_archive_uses_gzip_for_docker_daemon_smoke_import(self):
+        jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
+        for job in ('build', 'build-arm'):
+            with self.subTest(job=job):
+                step = next(step for step in jobs[job]['steps']
+                            if step.get('uses', '').startswith('docker/build-push-action@'))
+                exporter = dict(part.split('=', 1) for part in step['with']['outputs'].split(','))
+                self.assertEqual(exporter['type'], 'oci')
+                self.assertEqual(exporter['compression'], 'gzip')
+                self.assertEqual(exporter['force-compression'], "${{ inputs.smoke-command != 'true' }}")
+
     def test_native_arm_artifact_and_cache_scope_do_not_collide_with_another_image(self):
         jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
         for action, field in (

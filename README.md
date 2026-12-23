@@ -49,6 +49,8 @@ Provide Git, Bash, Python 3 (standard library only), and the GitHub CLI on the
 runner. Image jobs need a Docker daemon accessible to the runner user and set
 up Buildx with an action. Registry jobs install skopeo with sudo and apt when
 it is missing. Image smoke checks install skopeo with sudo and apt when enabled.
+When those checks are enabled, Buildx uses gzip for inherited layers so the
+OCI archive can be imported into Docker for the smoke test.
 Chart jobs install Helm with a setup action.
 
 On a self-hosted x64 runner, build arm64 images by cross-compiling when the
