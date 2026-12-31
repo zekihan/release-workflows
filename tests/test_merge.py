@@ -21,6 +21,28 @@ if not SKOPEO and os.environ.get('REQUIRE_SKOPEO') == '1':
 
 @unittest.skipUnless(SKOPEO, 'skopeo is required for native archive merge tests')
 class MergeTests(unittest.TestCase):
+    def test_archive_platforms_must_match_the_selected_image_configs(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = fixture_archive(directory, ('amd64', 'arm64'), config_arch='amd64')
+            with self.assertRaisesRegex(ValueError, 'linux/arm64.*linux/amd64'):
+                namespace['inspect_image'](f'oci-archive:{archive}')
+
+    def test_platform_variants_match_indexes_and_single_manifests(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed), tempfile.TemporaryDirectory() as directory:
+                archive = fixture_archive(directory, ('arm',), indexed=indexed, variant='v7')
+                info = namespace['inspect_image'](f'oci-archive:{archive}')
+                namespace['validate_platforms'](info['index'], 'linux/arm/v7', info['platform'])
+                namespace['validate_platforms'](info['index'], 'linux/arm', info['platform'])
+                with self.assertRaisesRegex(ValueError, 'linux/arm/v6'):
+                    namespace['validate_platforms'](info['index'], 'linux/arm/v6', info['platform'])
+
     def test_inspect_and_verify_access_to_arm64_only_index(self):
         namespace = {'__name__': 'test'}
         for script in ['policy.py', 'registry.py']:
@@ -53,6 +75,23 @@ class MergeTests(unittest.TestCase):
             self.assertEqual({x['platform']['architecture'] for x in json.loads(raw)['manifests']}, {'amd64', 'arm64'})
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 namespace['merge_archives']([(source, '0' * 64)], first)
+
+    def test_local_archive_requires_consistent_build_labels_on_all_platforms(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py', 'merge_oci.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        for key, value in [('org.opencontainers.image.version', '0.9.0'),
+                           ('org.opencontainers.image.revision', 'b' * 40),
+                           ('io.zekihan.build-inputs', 'previous')]:
+            with self.subTest(label=key), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                amd = fixture_archive(root / 'amd', ('amd64',))
+                arm = fixture_archive(root / 'arm', ('arm64',), labels={key: value})
+                sources = [(path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in (amd, arm)]
+                target = root / 'combined.tar'
+                namespace['merge_archives'](sources, target)
+                with self.assertRaisesRegex(ValueError, 'Inconsistent image build metadata'):
+                    namespace['inspect_image'](f'oci-archive:{target}')
 
     def test_native_single_manifest_archives_merge_without_attestations(self):
         namespace = {'__name__': 'test'}

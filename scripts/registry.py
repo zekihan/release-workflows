@@ -31,15 +31,36 @@ def inspect_image(reference, *, anonymous=False):
     default = {'os': 'linux', 'architecture': 'amd64'}
     platform = next((p for p in platforms if (p['os'], p['architecture']) == ('linux', 'amd64')),
                     platforms[0] if platforms else default)
-    args += ['--override-os', platform['os'], '--override-arch', platform['architecture']]
-    if platform.get('variant'):
-        args += ['--override-variant', platform['variant']]
-    metadata = json.loads(command([*args, '--no-tags', reference]))
-    labels = metadata.get('Labels') or {}
-    return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
-            'version': labels.get('org.opencontainers.image.version'),
-            'fingerprint': labels.get('io.zekihan.build-inputs'), 'index': index,
-            'platform': f"{metadata.get('Os')}/{metadata.get('Architecture')}"}
+    local_archive = reference.startswith('oci-archive:')
+
+    def inspect_platform(target):
+        options = ['--override-os', target['os'], '--override-arch', target['architecture']]
+        if target.get('variant'):
+            options += ['--override-variant', target['variant']]
+        metadata = json.loads(command([*args, *options, '--no-tags', reference]))
+        actual = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
+        expected = f"{target['os']}/{target['architecture']}"
+        if local_archive and platforms and actual != expected:
+            raise ValueError(f'Archive index declares {expected} but the image config reports {actual}')
+        labels = metadata.get('Labels') or {}
+        return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
+                'version': labels.get('org.opencontainers.image.version'),
+                'fingerprint': labels.get('io.zekihan.build-inputs'), 'platform': actual}
+
+    image = inspect_platform(platform)
+    if local_archive:
+        if 'manifests' not in index:
+            # Skopeo's regular inspection omits the single image's variant.
+            config = json.loads(command([*args, '--config', reference]))
+            if config.get('variant'):
+                image['platform'] += '/' + config['variant']
+        for other in platforms:
+            if other == platform:
+                continue
+            metadata = inspect_platform(other)
+            if any(metadata[key] != image[key] for key in ('revision', 'version', 'fingerprint')):
+                raise ValueError('Inconsistent image build metadata across platforms')
+    return image | {'index': index}
 
 
 def github(endpoint):

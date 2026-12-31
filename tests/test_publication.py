@@ -22,11 +22,35 @@ class PublicationTests(unittest.TestCase):
         self.assertCountEqual([destination for _, destination in writes],
                               ['docker://ghcr.io/owner/app:edge', 'docker://docker.io/owner/app:edge'])
 
+    def test_wrong_build_version_changes_neither_registry(self):
+        for mode in ('edge', 'release', 'declarative'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_publish(mode=mode, candidate_version='0.9.0', error=True), [])
+
+    def test_declarative_publication_requires_a_version_before_writing_edge(self):
+        self.assertEqual(self.run_publish(mode='declarative', version='', error=True), [])
+
     def test_declarative_dependency_refresh_preserves_release(self):
         existing = {f'{registry}/owner/app:1.0.0': self.meta('released') for registry in ['ghcr.io', 'docker.io']}
         writes = self.run_publish(mode='declarative', existing=existing)
         self.assertTrue(any(destination.endswith(':edge') for _, destination in writes))
         self.assertFalse(any(destination.endswith(':1.0.0') for _, destination in writes))
+        self.assertEqual([source.rsplit('@', 1)[1] for source, dest in writes if dest.endswith(':latest')],
+                         ['released', 'released'])
+
+    def test_declarative_mirrors_must_resolve_to_the_intended_digest(self):
+        for tag in ('1.0.0', 'latest'):
+            with self.subTest(tag=tag):
+                writes = self.run_publish(mode='declarative', wrong_digest_tag=tag, error=True)
+                self.assertTrue(any(dest.endswith(f':{tag}') for _, dest in writes))
+                self.assertFalse(any(dest.endswith(':edge') for _, dest in writes))
+                if tag == '1.0.0':
+                    self.assertFalse(any(dest.endswith(':latest') for _, dest in writes))
+
+    def test_public_declarative_latest_requires_anonymous_verification(self):
+        writes = self.run_publish(mode='declarative', missing_public_tag='latest', error=True)
+        self.assertTrue(any(dest.endswith(':latest') for _, dest in writes))
+        self.assertFalse(any(dest.endswith(':edge') for _, dest in writes))
 
     def test_missing_immutable_mirror_uses_published_digest(self):
         writes = self.run_publish(mode='declarative', existing={'ghcr.io/owner/app:1.0.0': self.meta('released')})
@@ -53,7 +77,8 @@ class PublicationTests(unittest.TestCase):
         return {'digest': digest, 'revision': 'a' * 40, 'version': '1.0.0', 'fingerprint': 'f',
                 'index': {'manifests': [{'platform': {'os': 'linux', 'architecture': arch}} for arch in ['amd64', 'arm64']]}}
 
-    def run_publish(self, *, mode, existing=None, error=False, platforms='linux/amd64,linux/arm64', version=None):
+    def run_publish(self, *, mode, existing=None, error=False, platforms='linux/amd64,linux/arm64', version=None,
+                    candidate_version=None, wrong_digest_tag=None, missing_public_tag=None):
         namespace = {}
         for script in ['policy.py', 'registry.py']:
             exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
@@ -61,9 +86,11 @@ class PublicationTests(unittest.TestCase):
         writes = []
         candidate = self.meta('candidate')
 
-        def inspect(ref):
+        def inspect(ref, *, anonymous=False):
             if ref.startswith('oci-archive:'):
                 return candidate
+            if anonymous and ref.endswith(f':{missing_public_tag}'):
+                return None
             return state.get(ref.removeprefix('docker://'))
 
         def copy(source, destination):
@@ -73,6 +100,8 @@ class PublicationTests(unittest.TestCase):
             else:
                 digest = source.rsplit('@', 1)[1]
                 value = next(x for x in [candidate, *state.values()] if x['digest'] == digest)
+            if destination.endswith(f':{wrong_digest_tag}'):
+                value = self.meta('unexpected')
             state[destination.removeprefix('docker://')] = value
 
         namespace.update(inspect_image=inspect, publish_copy=copy, ancestor=lambda old, new: old == new)
@@ -84,8 +113,10 @@ class PublicationTests(unittest.TestCase):
                 Path('artifact/image.tar').write_bytes(b'fixture')
                 if version is None:
                     version = '' if mode == 'edge' else '1.0.0'
+                candidate['version'] = candidate_version if candidate_version is not None else version or 'a' * 40
                 env = {'VERSION': version, 'IMAGE': 'app', 'MODE': mode,
-                       'GITHUB_SHA': 'a' * 40, 'FINGERPRINT': 'f', 'PLATFORMS': platforms, 'PUBLIC_IMAGE': 'false',
+                       'GITHUB_SHA': 'a' * 40, 'FINGERPRINT': 'f', 'PLATFORMS': platforms,
+                       'PUBLIC_IMAGE': 'true' if missing_public_tag else 'false',
                        'GITHUB_REF': 'refs/tags/v1.0.0' if mode == 'release' else 'refs/heads/main',
                        'GITHUB_REPOSITORY_OWNER': 'owner', 'DOCKER_USERNAME': 'owner',
                        'GITHUB_OUTPUT': 'outputs', 'GITHUB_STEP_SUMMARY': 'summary',

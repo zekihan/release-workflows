@@ -128,7 +128,7 @@ def go_checks_workflow():
                         'args': "${{ inputs.build-tags != '' && format('--build-tags={0}', inputs.build-tags) || '' }}",
                     }}),
                     {'name': 'Lint', 'run': 'make lint'},
-                    {'name': 'Fail if there are any changes', 'run': 'git diff --exit-code'},
+                    {'name': 'Fail if there are any changes', 'run': 'git diff --exit-code\ngit diff --cached --exit-code\n'},
                     {'name': 'Test', 'run': 'make test'},
                     {'name': 'Build snapshot', 'if': "${{ inputs.goreleaser-id != '' }}",
                      'env': {'GORELEASER_ID': '${{ inputs.goreleaser-id }}'},
@@ -202,7 +202,7 @@ image = {
                           'build-args': 'VERSION=${{ inputs.version || github.sha }}',
                           'labels': 'org.opencontainers.image.revision=${{ github.sha }}\norg.opencontainers.image.version=${{ inputs.version || github.sha }}\nio.zekihan.build-inputs=${{ inputs.fingerprint }}\n',
                           'cache-from': 'type=gha,scope=${{ inputs.image }}', 'cache-to': 'type=gha,mode=max,scope=${{ inputs.image }}'}}),
-                      {'id': 'checksum', 'run': 'echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d " " -f 1)" >> "$GITHUB_OUTPUT"'},
+                      {'id': 'checksum', 'run': 'checksum=$(sha256sum < "$RUNNER_TEMP/image.tar")\necho "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"\n'},
                       action('upload', **{'id': 'artifact', 'with': {'name': 'image-${{ inputs.image }}', 'path': '${{ runner.temp }}/image.tar',
                                                                   'if-no-files-found': 'error', 'retention-days': 7}})]},
         'publish': {'needs': 'build', 'runs-on': '${{ inputs.runs-on }}', 'timeout-minutes': 30,
@@ -275,7 +275,18 @@ release = {
                       action('helm', **{'if': "${{ inputs.chart-path != '' }}", 'with': {'version': HELM_VERSION}}),
                       {'if': "${{ inputs.chart-path != '' }}", 'env': {'CHART_PATH': '${{ inputs.chart-path }}',
                           'CHART_NAME': '${{ inputs.chart-name }}', 'VERSION': '${{ inputs.version }}'},
-                       'run': 'helm package "$CHART_PATH" --version "$VERSION" --app-version "$VERSION" --destination dist\nhelm lint "dist/$CHART_NAME-$VERSION.tgz"\n'},
+                       'run': '''package="$CHART_NAME-$VERSION.tgz"
+if [[ -e "dist/$package" ]]; then
+  echo "Duplicate release asset name: $package" >&2
+  exit 1
+fi
+mkdir -p dist
+chart_dir=$(mktemp -d dist/chart.XXXXXXXX)
+trap 'rm -rf -- "$chart_dir"' EXIT
+helm package "$CHART_PATH" --version "$VERSION" --app-version "$VERSION" --destination "$chart_dir"
+helm lint "$chart_dir/$package"
+mv -- "$chart_dir/$package" dist/
+'''},
                       {'id': 'manifest', 'env': {'BINARIES': '${{ inputs.binaries }}'}, 'run': '''python3 - <<'PY'
 import hashlib, json, os, pathlib, shutil
 dest = pathlib.Path('release-assets')
@@ -320,7 +331,7 @@ PY
                     'permissions': {'contents': 'write', 'packages': 'write'},
                     'steps': [checkout(),
                         action('download', **{'with': {'artifact-ids': '${{ needs.build.outputs.artifact }}', 'path': 'artifact', 'merge-multiple': True}}),
-                        {'run': 'if ! command -v skopeo >/dev/null; then\n  sudo apt-get update -qq\n  sudo apt-get install -y --no-install-recommends skopeo\nfi\n'},
+                        registry_setup()[0] | {'if': "${{ inputs.image != '' || inputs.chart-path != '' }}"},
                         *[step | {'if': "${{ inputs.image != '' }}"} for step in registry_setup()[1:]],
                         action('helm', **{'if': "${{ inputs.chart-path != '' }}", 'with': {'version': HELM_VERSION}}),
                         {'if': "${{ inputs.chart-path != '' }}", 'env': {'TOKEN': '${{ github.token }}'},

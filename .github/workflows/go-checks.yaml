@@ -79,7 +79,9 @@ jobs:
     - name: Lint
       run: make lint
     - name: Fail if there are any changes
-      run: git diff --exit-code
+      run: |
+        git diff --exit-code
+        git diff --cached --exit-code
     - name: Test
       run: make test
     - name: Build snapshot

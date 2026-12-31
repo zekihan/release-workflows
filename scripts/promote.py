@@ -13,6 +13,10 @@ def promote():
     fingerprint = os.environ['FINGERPRINT']
     if candidate['revision'] != sha or candidate['fingerprint'] != fingerprint:
         raise ValueError('Archive source identity does not match the requested publication')
+    if candidate['version'] != (os.environ['VERSION'] or sha):
+        raise ValueError('Archive version does not match the requested build')
+    if mode == 'declarative' and not version:
+        raise ValueError('Declarative publication requires a version')
     platform_rows = csv.reader(os.environ['PLATFORMS'].splitlines())
     platforms = (platform.strip() for row in platform_rows for platform in row)
     validate_platforms(candidate['index'], ','.join(filter(None, platforms)), candidate.get('platform'))
@@ -30,6 +34,7 @@ def promote():
         if current and current['revision']:
             assert_forward(current['revision'], sha, ancestor)
     releases = [inspect_image(f'docker://{name}:{version}') for name in names] if version else []
+    release_digest = candidate['digest']
     if mode == 'release':
         for current in releases:
             immutable_decision(current['digest'] if current else None, candidate['digest'])
@@ -37,12 +42,13 @@ def promote():
         existing = [x for x in releases if x]
         if len({x['digest'] for x in existing}) != 1:
             raise ValueError('Declared release differs between registries')
+        release_digest = existing[0]['digest']
         # A dependency refresh may change edge without changing the declared release.
         # Recover a missing mirror from the existing immutable digest, not the new build.
         origin = next(i for i, item in enumerate(releases) if item)
         for i, current in enumerate(releases):
             if current is None:
-                publish_copy(f'docker://{names[origin]}@{releases[origin]["digest"]}', f'docker://{names[i]}:{version}')
+                publish_copy(f'docker://{names[origin]}@{release_digest}', f'docker://{names[i]}:{version}')
     elif version:
         for name, current in zip(names, releases):
             if current is None:
@@ -50,20 +56,23 @@ def promote():
 
     if version:
         published = [inspect_image(f'docker://{name}:{version}') for name in names]
-        if not all(published) or published[0]['digest'] != published[1]['digest']:
+        if not all(release and release['digest'] == release_digest for release in published):
             raise ValueError('Release mirrors could not be verified')
-        if mode == 'release' and published[0]['digest'] != candidate['digest']:
-            raise ValueError('Release verification differs from build')
-        for name, release in zip(names, published):
-            verify_access(f'docker://{name}:{version}', release['digest'])
+        for name in names:
+            verify_access(f'docker://{name}:{version}', release_digest)
         for name, release in zip(names, published) if mode == 'declarative' else []:
-            current = inspect_image(f'docker://{name}:latest')
+            latest = f'docker://{name}:latest'
+            current = inspect_image(latest)
             # Composite upstream versions are ordered by reviewed source history.
             promote_latest = not current or current['digest'] == release['digest']
             if current and current['revision'] and release['revision']:
                 promote_latest = ancestor(current['revision'], release['revision'])
             if promote_latest:
-                publish_copy(f'docker://{name}@{release["digest"]}', f'docker://{name}:latest')
+                publish_copy(f'docker://{name}@{release_digest}', latest)
+                remote = inspect_image(latest)
+                if not remote or remote['digest'] != release_digest:
+                    raise ValueError('Latest verification failed')
+                verify_access(latest, release_digest)
     if mode != 'release':
         for name in names:
             publish_copy(source, f'docker://{name}:edge')

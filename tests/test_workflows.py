@@ -111,7 +111,7 @@ class GoChecksTests(unittest.TestCase):
             'Prepare build inputs', 'Tidy', 'Check for reachable Go vulnerabilities',
             'golangci/golangci-lint-action', 'Lint', 'Fail if there are any changes', 'Test', 'Build snapshot',
         ])
-        commands = [step['run'] for step in self.steps if 'run' in step]
+        commands = [line for step in self.steps for line in step.get('run', '').splitlines()]
         self.assertIn('make tidy', commands)
         self.assertIn('make lint', commands)
         self.assertIn('git diff --exit-code', commands)
@@ -136,6 +136,21 @@ class GoChecksTests(unittest.TestCase):
         self.assertIn("format('--build-tags={0}', inputs.build-tags)", self.steps[7]['with']['args'])
         self.assertIn("format('-tags={0}', inputs.build-tags)", self.jobs['go']['env']['GOFLAGS'])
 
+    def test_tracked_file_check_detects_staged_and_unstaged_changes(self):
+        step = next(step for step in self.steps if step.get('name') == 'Fail if there are any changes')
+        with tempfile.TemporaryDirectory() as directory:
+            env = {'PATH': os.environ['PATH'], 'HOME': directory, 'GIT_CONFIG_NOSYSTEM': '1'}
+            subprocess.run(['git', 'init', '-q'], cwd=directory, env=env, check=True)
+            command = ['bash', '-ec', step['run']]
+            subprocess.run(command, cwd=directory, env=env, check=True)
+            (Path(directory) / 'go.sum').write_text('generated dependency data\n')
+            for args in (['--intent-to-add'], []):
+                with self.subTest(args=args):
+                    subprocess.run(['git', 'add', *args, 'go.sum'], cwd=directory, env=env, check=True)
+                    result = subprocess.run(command, cwd=directory, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('go.sum', result.stdout)
+
     def test_optional_jobs_are_opt_in_and_do_not_publish(self):
         for name, workflow_input in [('chart', 'chart-path'), ('container', 'container-context')]:
             with self.subTest(job=name):
@@ -159,6 +174,23 @@ class GoChecksTests(unittest.TestCase):
 
 
 class ImageBuildTests(unittest.TestCase):
+    def test_checksum_step_only_succeeds_with_a_hashed_archive(self):
+        jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
+        for job in ('build', 'build-arm'):
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                step = next(step for step in jobs[job]['steps'] if step.get('id') == 'checksum')
+                output = Path(directory) / 'outputs'
+                output.touch()
+                env = {'PATH': os.environ['PATH'], 'RUNNER_TEMP': directory, 'GITHUB_OUTPUT': str(output)}
+                command = ['bash', '-ec', step['run']]
+                result = subprocess.run(command, cwd=directory, env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output.read_text(), '')
+
+                (Path(directory) / 'image.tar').write_bytes(b'fixture')
+                subprocess.run(command, cwd=directory, env=env, check=True)
+                self.assertEqual(output.read_text(), f"sha256={hashlib.sha256(b'fixture').hexdigest()}\n")
+
     def test_smoke_copy_uses_native_platform_when_goarch_is_set(self):
         jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
         stubs = '''sudo() { :; }
@@ -183,12 +215,49 @@ class ReleaseBuildTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         release = yaml.safe_load((WORKFLOWS / 'release.yaml').read_text())
+        cls.inputs = release['on']['workflow_call']['inputs']
         cls.steps = release['jobs']['build']['steps']
         cls.publish_steps = release['jobs']['publish']['steps']
+
+    def test_only_image_or_chart_releases_install_skopeo(self):
+        self.assertEqual(self.inputs['image']['default'], '')
+        self.assertEqual(self.inputs['chart-path']['default'], '')
+        setup = next(step for step in self.publish_steps if 'command -v skopeo' in step.get('run', ''))
+        self.assertEqual(setup.get('if'), "${{ inputs.image != '' || inputs.chart-path != '' }}")
 
     def test_goreleaser_uses_the_workflow_tag(self):
         step = next(step for step in self.steps if step.get('run', '').startswith('goreleaser release '))
         self.assertEqual(step.get('env', {}).get('GORELEASER_CURRENT_TAG'), '${{ github.ref_name }}')
+
+    @unittest.skipUnless(shutil.which('helm'), 'helm is required for chart build tests')
+    def test_chart_packaging_preserves_existing_release_archives(self):
+        step = next(step for step in self.steps if 'helm package ' in step.get('run', ''))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            chart = root / 'charts/widget'
+            chart.mkdir(parents=True)
+            (chart / 'Chart.yaml').write_text('apiVersion: v2\nname: widget\nversion: 0.1.0\n')
+            env = {'PATH': os.environ['PATH'], 'CHART_PATH': 'charts/widget', 'CHART_NAME': 'widget',
+                   'VERSION': '2.0.0', 'HELM_CONFIG_HOME': str(root / 'config'),
+                   'HELM_CACHE_HOME': str(root / 'cache'), 'KUBECONFIG': str(root / 'kubeconfig')}
+            command = ['bash', '-e', '-o', 'pipefail', '-c', step['run']]
+            package = root / 'dist/widget-2.0.0.tgz'
+            package.parent.mkdir()
+            package.write_bytes(b'binary archive')
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Duplicate release asset name: widget-2.0.0.tgz', result.stderr)
+            self.assertEqual(package.read_bytes(), b'binary archive')
+
+            result = subprocess.run(command, cwd=root, env=env | {'CHART_NAME': 'other'}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(package.read_bytes(), b'binary archive')
+
+            binary = package.rename(root / 'dist/widget-linux-amd64.tgz')
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(package.is_file())
+            self.assertEqual(binary.read_bytes(), b'binary archive')
 
     @unittest.skipUnless(shutil.which('helm'), 'helm is required for chart build tests')
     def test_chart_lint_checks_the_packaged_release_metadata(self):

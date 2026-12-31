@@ -22,6 +22,10 @@ moving a channel backward. A failed revision is skipped on later scheduled runs.
 An explicit dispatch or GitHub rerun permits recovery. Registry failures never
 count as evidence that a previous publication succeeded.
 
+When a matrix uses `input-paths` to select files for each image, keep the image
+name as a separate value in the job's matrix label, such as `(widget, linux/arm64)`.
+The retry check uses these labels to identify which images failed.
+
 Stable versions use `vX.Y.Z` Git tags and unprefixed image tags. Development images
 use `edge`. The independently versioned upstream-image profile publishes declared
 `<version>-r<revision>` versions and promotes `latest` by source history, preserving

@@ -116,7 +116,9 @@ jobs:
         skopeo copy oci-archive:"$RUNNER_TEMP/image.tar" docker-daemon:local/publishing-smoke:latest
         bash -euo pipefail -c "$SMOKE"
     - id: checksum
-      run: echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d " " -f 1)" >> "$GITHUB_OUTPUT"
+      run: |
+        checksum=$(sha256sum < "$RUNNER_TEMP/image.tar")
+        echo "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: artifact
       with:
@@ -235,10 +237,16 @@ jobs:
 
 
         def validate_platforms(index, required, single_platform=None):
-            actual = {f"{m.get('platform', {}).get('os')}/{m.get('platform', {}).get('architecture')}"
-                      for m in index.get('manifests', [])}
+            actual = set()
+            for manifest in index.get('manifests', []):
+                platform = manifest.get('platform') or {}
+                base = f"{platform.get('os')}/{platform.get('architecture')}"
+                actual.add(base)
+                if platform.get('variant'):
+                    actual.add(f"{base}/{platform['variant']}")
             if 'manifests' not in index and single_platform:
-                actual = {single_platform}
+                actual.add(single_platform)
+                actual.add('/'.join(single_platform.split('/')[:2]))
             missing = set(required.split(',')) - actual
             if missing:
                 raise ValueError(f'Missing image platforms: {sorted(missing)}')
@@ -276,15 +284,36 @@ jobs:
             default = {'os': 'linux', 'architecture': 'amd64'}
             platform = next((p for p in platforms if (p['os'], p['architecture']) == ('linux', 'amd64')),
                             platforms[0] if platforms else default)
-            args += ['--override-os', platform['os'], '--override-arch', platform['architecture']]
-            if platform.get('variant'):
-                args += ['--override-variant', platform['variant']]
-            metadata = json.loads(command([*args, '--no-tags', reference]))
-            labels = metadata.get('Labels') or {}
-            return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
-                    'version': labels.get('org.opencontainers.image.version'),
-                    'fingerprint': labels.get('io.zekihan.build-inputs'), 'index': index,
-                    'platform': f"{metadata.get('Os')}/{metadata.get('Architecture')}"}
+            local_archive = reference.startswith('oci-archive:')
+
+            def inspect_platform(target):
+                options = ['--override-os', target['os'], '--override-arch', target['architecture']]
+                if target.get('variant'):
+                    options += ['--override-variant', target['variant']]
+                metadata = json.loads(command([*args, *options, '--no-tags', reference]))
+                actual = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
+                expected = f"{target['os']}/{target['architecture']}"
+                if local_archive and platforms and actual != expected:
+                    raise ValueError(f'Archive index declares {expected} but the image config reports {actual}')
+                labels = metadata.get('Labels') or {}
+                return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
+                        'version': labels.get('org.opencontainers.image.version'),
+                        'fingerprint': labels.get('io.zekihan.build-inputs'), 'platform': actual}
+
+            image = inspect_platform(platform)
+            if local_archive:
+                if 'manifests' not in index:
+                    # Skopeo's regular inspection omits the single image's variant.
+                    config = json.loads(command([*args, '--config', reference]))
+                    if config.get('variant'):
+                        image['platform'] += '/' + config['variant']
+                for other in platforms:
+                    if other == platform:
+                        continue
+                    metadata = inspect_platform(other)
+                    if any(metadata[key] != image[key] for key in ('revision', 'version', 'fingerprint')):
+                        raise ValueError('Inconsistent image build metadata across platforms')
+            return image | {'index': index}
 
 
         def github(endpoint):
@@ -543,10 +572,16 @@ jobs:
 
 
         def validate_platforms(index, required, single_platform=None):
-            actual = {f"{m.get('platform', {}).get('os')}/{m.get('platform', {}).get('architecture')}"
-                      for m in index.get('manifests', [])}
+            actual = set()
+            for manifest in index.get('manifests', []):
+                platform = manifest.get('platform') or {}
+                base = f"{platform.get('os')}/{platform.get('architecture')}"
+                actual.add(base)
+                if platform.get('variant'):
+                    actual.add(f"{base}/{platform['variant']}")
             if 'manifests' not in index and single_platform:
-                actual = {single_platform}
+                actual.add(single_platform)
+                actual.add('/'.join(single_platform.split('/')[:2]))
             missing = set(required.split(',')) - actual
             if missing:
                 raise ValueError(f'Missing image platforms: {sorted(missing)}')
@@ -584,15 +619,36 @@ jobs:
             default = {'os': 'linux', 'architecture': 'amd64'}
             platform = next((p for p in platforms if (p['os'], p['architecture']) == ('linux', 'amd64')),
                             platforms[0] if platforms else default)
-            args += ['--override-os', platform['os'], '--override-arch', platform['architecture']]
-            if platform.get('variant'):
-                args += ['--override-variant', platform['variant']]
-            metadata = json.loads(command([*args, '--no-tags', reference]))
-            labels = metadata.get('Labels') or {}
-            return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
-                    'version': labels.get('org.opencontainers.image.version'),
-                    'fingerprint': labels.get('io.zekihan.build-inputs'), 'index': index,
-                    'platform': f"{metadata.get('Os')}/{metadata.get('Architecture')}"}
+            local_archive = reference.startswith('oci-archive:')
+
+            def inspect_platform(target):
+                options = ['--override-os', target['os'], '--override-arch', target['architecture']]
+                if target.get('variant'):
+                    options += ['--override-variant', target['variant']]
+                metadata = json.loads(command([*args, *options, '--no-tags', reference]))
+                actual = f"{metadata.get('Os')}/{metadata.get('Architecture')}"
+                expected = f"{target['os']}/{target['architecture']}"
+                if local_archive and platforms and actual != expected:
+                    raise ValueError(f'Archive index declares {expected} but the image config reports {actual}')
+                labels = metadata.get('Labels') or {}
+                return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
+                        'version': labels.get('org.opencontainers.image.version'),
+                        'fingerprint': labels.get('io.zekihan.build-inputs'), 'platform': actual}
+
+            image = inspect_platform(platform)
+            if local_archive:
+                if 'manifests' not in index:
+                    # Skopeo's regular inspection omits the single image's variant.
+                    config = json.loads(command([*args, '--config', reference]))
+                    if config.get('variant'):
+                        image['platform'] += '/' + config['variant']
+                for other in platforms:
+                    if other == platform:
+                        continue
+                    metadata = inspect_platform(other)
+                    if any(metadata[key] != image[key] for key in ('revision', 'version', 'fingerprint')):
+                        raise ValueError('Inconsistent image build metadata across platforms')
+            return image | {'index': index}
 
 
         def github(endpoint):
@@ -676,6 +732,10 @@ jobs:
             fingerprint = os.environ['FINGERPRINT']
             if candidate['revision'] != sha or candidate['fingerprint'] != fingerprint:
                 raise ValueError('Archive source identity does not match the requested publication')
+            if candidate['version'] != (os.environ['VERSION'] or sha):
+                raise ValueError('Archive version does not match the requested build')
+            if mode == 'declarative' and not version:
+                raise ValueError('Declarative publication requires a version')
             platform_rows = csv.reader(os.environ['PLATFORMS'].splitlines())
             platforms = (platform.strip() for row in platform_rows for platform in row)
             validate_platforms(candidate['index'], ','.join(filter(None, platforms)), candidate.get('platform'))
@@ -693,6 +753,7 @@ jobs:
                 if current and current['revision']:
                     assert_forward(current['revision'], sha, ancestor)
             releases = [inspect_image(f'docker://{name}:{version}') for name in names] if version else []
+            release_digest = candidate['digest']
             if mode == 'release':
                 for current in releases:
                     immutable_decision(current['digest'] if current else None, candidate['digest'])
@@ -700,12 +761,13 @@ jobs:
                 existing = [x for x in releases if x]
                 if len({x['digest'] for x in existing}) != 1:
                     raise ValueError('Declared release differs between registries')
+                release_digest = existing[0]['digest']
                 # A dependency refresh may change edge without changing the declared release.
                 # Recover a missing mirror from the existing immutable digest, not the new build.
                 origin = next(i for i, item in enumerate(releases) if item)
                 for i, current in enumerate(releases):
                     if current is None:
-                        publish_copy(f'docker://{names[origin]}@{releases[origin]["digest"]}', f'docker://{names[i]}:{version}')
+                        publish_copy(f'docker://{names[origin]}@{release_digest}', f'docker://{names[i]}:{version}')
             elif version:
                 for name, current in zip(names, releases):
                     if current is None:
@@ -713,20 +775,23 @@ jobs:
 
             if version:
                 published = [inspect_image(f'docker://{name}:{version}') for name in names]
-                if not all(published) or published[0]['digest'] != published[1]['digest']:
+                if not all(release and release['digest'] == release_digest for release in published):
                     raise ValueError('Release mirrors could not be verified')
-                if mode == 'release' and published[0]['digest'] != candidate['digest']:
-                    raise ValueError('Release verification differs from build')
-                for name, release in zip(names, published):
-                    verify_access(f'docker://{name}:{version}', release['digest'])
+                for name in names:
+                    verify_access(f'docker://{name}:{version}', release_digest)
                 for name, release in zip(names, published) if mode == 'declarative' else []:
-                    current = inspect_image(f'docker://{name}:latest')
+                    latest = f'docker://{name}:latest'
+                    current = inspect_image(latest)
                     # Composite upstream versions are ordered by reviewed source history.
                     promote_latest = not current or current['digest'] == release['digest']
                     if current and current['revision'] and release['revision']:
                         promote_latest = ancestor(current['revision'], release['revision'])
                     if promote_latest:
-                        publish_copy(f'docker://{name}@{release["digest"]}', f'docker://{name}:latest')
+                        publish_copy(f'docker://{name}@{release_digest}', latest)
+                        remote = inspect_image(latest)
+                        if not remote or remote['digest'] != release_digest:
+                            raise ValueError('Latest verification failed')
+                        verify_access(latest, release_digest)
             if mode != 'release':
                 for name in names:
                     publish_copy(source, f'docker://{name}:edge')
@@ -805,7 +870,9 @@ jobs:
         skopeo copy oci-archive:"$RUNNER_TEMP/image.tar" docker-daemon:local/publishing-smoke:latest
         bash -euo pipefail -c "$SMOKE"
     - id: checksum
-      run: echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d " " -f 1)" >> "$GITHUB_OUTPUT"
+      run: |
+        checksum=$(sha256sum < "$RUNNER_TEMP/image.tar")
+        echo "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       id: artifact
       with:

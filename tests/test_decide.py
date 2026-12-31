@@ -8,7 +8,7 @@ ROOT = Path(__file__).parents[1]
 
 class DecideTests(unittest.TestCase):
     def decide(self, *, conclusion=None, event='schedule', attempt='1', force='false', unknown=False,
-               current=None, history_unavailable=False, mode='edge', version_file=None):
+               current=None, history_unavailable=False, mode='edge', version_file=None, matrix_jobs=None):
         namespace = {}
         for script in ['policy.py', 'registry.py']:
             exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
@@ -17,6 +17,7 @@ class DecideTests(unittest.TestCase):
             if history_unavailable:
                 raise RuntimeError('Workflow run history unavailable')
             if endpoint.endswith('/runs/2'): return {'workflow_id': 17}
+            if '/runs/1/jobs?' in endpoint: return {'jobs': matrix_jobs}
             self.assertIn('/workflows/17/runs?', endpoint)
             return {'workflow_runs': [{'id': 1, 'conclusion': conclusion}] if conclusion else []}
         def inspect(ref):
@@ -30,6 +31,9 @@ class DecideTests(unittest.TestCase):
                    'DOCKER_USERNAME': 'owner', 'GITHUB_REPOSITORY': 'owner/app', 'GITHUB_RUN_ID': '2',
                    'GITHUB_RUN_ATTEMPT': attempt, 'FORCE': force, 'GITHUB_OUTPUT': str(out), 'INPUT_PATHS': '[]'}
             env['MODE'] = mode
+            if matrix_jobs is not None:
+                env['INPUT_PATHS'] = '["images/app"]'
+                namespace['command'] = lambda args: b'100644 blob fixture\timages/app/Dockerfile\n'
             if version_file:
                 path = Path(directory) / 'config.yaml'
                 path.write_text(version_file)
@@ -40,6 +44,16 @@ class DecideTests(unittest.TestCase):
     def test_failed_cancelled_and_timed_out_revisions_do_not_retry(self):
         for conclusion in ['failure', 'cancelled', 'timed_out']:
             self.assertEqual(self.decide(conclusion=conclusion)['build'], 'false')
+
+    def test_failure_suppression_matches_whole_image_values_in_matrix_jobs(self):
+        for name in ('publish (app) / build', 'publish (app, linux/arm64) / build',
+                     'publish (linux/amd64, app, release) / build', 'publish (linux/amd64, app) / build'):
+            with self.subTest(name=name):
+                jobs = [{'name': name, 'conclusion': 'failure'}]
+                self.assertEqual(self.decide(conclusion='failure', matrix_jobs=jobs)['build'], 'false')
+        jobs = [{'name': 'publish (app-tools, linux/arm64) / build', 'conclusion': 'failure'},
+                {'name': 'publish (app, linux/amd64) / build', 'conclusion': 'success'}]
+        self.assertEqual(self.decide(conclusion='failure', matrix_jobs=jobs)['build'], 'true')
 
     def test_declarative_identity_follows_the_declared_versioning(self):
         upstream = 'version: v1.8.2 # renovate: depName=x\nversioning: upstream\narch: linux/amd64\nrevision: 2\n'

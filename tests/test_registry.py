@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 
-def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True):
+def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *, labels=None, variant=None,
+                    config_arch=None):
     root = Path(directory) / 'layout'
     (root / 'blobs/sha256').mkdir(parents=True)
 
@@ -26,14 +27,19 @@ def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True):
         pass
     layer = blob(buffer.getvalue(), 'application/vnd.oci.image.layer.v1.tar')
     manifests = []
+    defaults = {'org.opencontainers.image.revision': 'a' * 40,
+                'org.opencontainers.image.version': '1.0.0',
+                'io.zekihan.build-inputs': 'fixture'}
     for arch in architectures:
-        config = document({'architecture': arch, 'os': 'linux', 'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
-                           'config': {'Labels': {'org.opencontainers.image.revision': 'a' * 40,
-                                                 'org.opencontainers.image.version': '1.0.0',
-                                                 'io.zekihan.build-inputs': 'fixture'}}},
+        platform = {'os': 'linux', 'architecture': arch}
+        if variant:
+            platform['variant'] = variant
+        config = document({**platform, 'architecture': config_arch or arch,
+                           'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
+                           'config': {'Labels': defaults | (labels or {})}},
                           'application/vnd.oci.image.config.v1+json')
         manifests.append(document({'schemaVersion': 2, 'config': config, 'layers': [layer]},
-                                  'application/vnd.oci.image.manifest.v1+json', platform={'os': 'linux', 'architecture': arch}))
+                                  'application/vnd.oci.image.manifest.v1+json', platform=platform))
     index = document({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': manifests},
                      'application/vnd.oci.image.index.v1+json')
     if not indexed:
