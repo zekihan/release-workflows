@@ -111,7 +111,7 @@ class GoChecksTests(unittest.TestCase):
             'Prepare build inputs', 'Tidy', 'Check for reachable Go vulnerabilities',
             'golangci/golangci-lint-action', 'Lint', 'Fail if there are any changes', 'Test', 'Build snapshot',
         ])
-        commands = [step['run'] for step in self.steps if 'run' in step]
+        commands = [line for step in self.steps for line in step.get('run', '').splitlines()]
         self.assertIn('make tidy', commands)
         self.assertIn('make lint', commands)
         self.assertIn('git diff --exit-code', commands)
@@ -135,6 +135,21 @@ class GoChecksTests(unittest.TestCase):
         self.assertEqual(self.steps[7]['with']['version'], '${{ inputs.lint-version }}')
         self.assertIn("format('--build-tags={0}', inputs.build-tags)", self.steps[7]['with']['args'])
         self.assertIn("format('-tags={0}', inputs.build-tags)", self.jobs['go']['env']['GOFLAGS'])
+
+    def test_tracked_file_check_detects_staged_and_unstaged_changes(self):
+        step = next(step for step in self.steps if step.get('name') == 'Fail if there are any changes')
+        with tempfile.TemporaryDirectory() as directory:
+            env = {'PATH': os.environ['PATH'], 'HOME': directory, 'GIT_CONFIG_NOSYSTEM': '1'}
+            subprocess.run(['git', 'init', '-q'], cwd=directory, env=env, check=True)
+            command = ['bash', '-ec', step['run']]
+            subprocess.run(command, cwd=directory, env=env, check=True)
+            (Path(directory) / 'go.sum').write_text('generated dependency data\n')
+            for args in (['--intent-to-add'], []):
+                with self.subTest(args=args):
+                    subprocess.run(['git', 'add', *args, 'go.sum'], cwd=directory, env=env, check=True)
+                    result = subprocess.run(command, cwd=directory, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn('go.sum', result.stdout)
 
     def test_optional_jobs_are_opt_in_and_do_not_publish(self):
         for name, workflow_input in [('chart', 'chart-path'), ('container', 'container-context')]:

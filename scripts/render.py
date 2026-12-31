@@ -128,7 +128,7 @@ def go_checks_workflow():
                         'args': "${{ inputs.build-tags != '' && format('--build-tags={0}', inputs.build-tags) || '' }}",
                     }}),
                     {'name': 'Lint', 'run': 'make lint'},
-                    {'name': 'Fail if there are any changes', 'run': 'git diff --exit-code'},
+                    {'name': 'Fail if there are any changes', 'run': 'git diff --exit-code\ngit diff --cached --exit-code\n'},
                     {'name': 'Test', 'run': 'make test'},
                     {'name': 'Build snapshot', 'if': "${{ inputs.goreleaser-id != '' }}",
                      'env': {'GORELEASER_ID': '${{ inputs.goreleaser-id }}'},
