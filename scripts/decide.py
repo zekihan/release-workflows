@@ -1,3 +1,8 @@
+def matrix_has_image(name, image):
+    return any(value.strip() == image for group in re.findall(r'\(([^()]*)\)', name)
+               for value in group.split(','))
+
+
 def previously_failed(sha, image, paths):
     repo = os.environ['GITHUB_REPOSITORY']
     run_id = os.environ['GITHUB_RUN_ID']
@@ -13,7 +18,8 @@ def previously_failed(sha, image, paths):
             jobs_page = 1
             while True:
                 jobs = github(f'repos/{repo}/actions/runs/{run["id"]}/jobs?per_page=100&page={jobs_page}')['jobs']
-                if any(j['conclusion'] in ('failure', 'timed_out', 'cancelled') and f'({image})' in j['name'] for j in jobs):
+                if any(j['conclusion'] in ('failure', 'timed_out', 'cancelled') and matrix_has_image(j['name'], image)
+                       for j in jobs):
                     return True
                 if len(jobs) < 100:
                     break
