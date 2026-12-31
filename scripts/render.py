@@ -331,7 +331,7 @@ PY
                     'permissions': {'contents': 'write', 'packages': 'write'},
                     'steps': [checkout(),
                         action('download', **{'with': {'artifact-ids': '${{ needs.build.outputs.artifact }}', 'path': 'artifact', 'merge-multiple': True}}),
-                        {'run': 'if ! command -v skopeo >/dev/null; then\n  sudo apt-get update -qq\n  sudo apt-get install -y --no-install-recommends skopeo\nfi\n'},
+                        registry_setup()[0] | {'if': "${{ inputs.image != '' || inputs.chart-path != '' }}"},
                         *[step | {'if': "${{ inputs.image != '' }}"} for step in registry_setup()[1:]],
                         action('helm', **{'if': "${{ inputs.chart-path != '' }}", 'with': {'version': HELM_VERSION}}),
                         {'if': "${{ inputs.chart-path != '' }}", 'env': {'TOKEN': '${{ github.token }}'},

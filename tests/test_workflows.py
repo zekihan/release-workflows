@@ -215,8 +215,15 @@ class ReleaseBuildTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         release = yaml.safe_load((WORKFLOWS / 'release.yaml').read_text())
+        cls.inputs = release['on']['workflow_call']['inputs']
         cls.steps = release['jobs']['build']['steps']
         cls.publish_steps = release['jobs']['publish']['steps']
+
+    def test_only_image_or_chart_releases_install_skopeo(self):
+        self.assertEqual(self.inputs['image']['default'], '')
+        self.assertEqual(self.inputs['chart-path']['default'], '')
+        setup = next(step for step in self.publish_steps if 'command -v skopeo' in step.get('run', ''))
+        self.assertEqual(setup.get('if'), "${{ inputs.image != '' || inputs.chart-path != '' }}")
 
     def test_goreleaser_uses_the_workflow_tag(self):
         step = next(step for step in self.steps if step.get('run', '').startswith('goreleaser release '))
