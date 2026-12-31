@@ -45,6 +45,11 @@ def inspect_image(reference, *, anonymous=False):
 
     image = inspect_platform(platform)
     if reference.startswith('oci-archive:'):
+        if 'manifests' not in index:
+            # Skopeo's regular inspection omits the single image's variant.
+            config = json.loads(command([*args, '--config', reference]))
+            if config.get('variant'):
+                image['platform'] += '/' + config['variant']
         for other in platforms:
             if other == platform:
                 continue

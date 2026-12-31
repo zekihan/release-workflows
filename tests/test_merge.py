@@ -21,6 +21,19 @@ if not SKOPEO and os.environ.get('REQUIRE_SKOPEO') == '1':
 
 @unittest.skipUnless(SKOPEO, 'skopeo is required for native archive merge tests')
 class MergeTests(unittest.TestCase):
+    def test_platform_variants_match_indexes_and_single_manifests(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        for indexed in (True, False):
+            with self.subTest(indexed=indexed), tempfile.TemporaryDirectory() as directory:
+                archive = fixture_archive(directory, ('arm',), indexed=indexed, variant='v7')
+                info = namespace['inspect_image'](f'oci-archive:{archive}')
+                namespace['validate_platforms'](info['index'], 'linux/arm/v7', info['platform'])
+                namespace['validate_platforms'](info['index'], 'linux/arm', info['platform'])
+                with self.assertRaisesRegex(ValueError, 'linux/arm/v6'):
+                    namespace['validate_platforms'](info['index'], 'linux/arm/v6', info['platform'])
+
     def test_inspect_and_verify_access_to_arm64_only_index(self):
         namespace = {'__name__': 'test'}
         for script in ['policy.py', 'registry.py']:

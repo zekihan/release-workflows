@@ -74,10 +74,16 @@ def assert_forward(current, candidate, is_ancestor):
 
 
 def validate_platforms(index, required, single_platform=None):
-    actual = {f"{m.get('platform', {}).get('os')}/{m.get('platform', {}).get('architecture')}"
-              for m in index.get('manifests', [])}
+    actual = set()
+    for manifest in index.get('manifests', []):
+        platform = manifest.get('platform') or {}
+        base = f"{platform.get('os')}/{platform.get('architecture')}"
+        actual.add(base)
+        if platform.get('variant'):
+            actual.add(f"{base}/{platform['variant']}")
     if 'manifests' not in index and single_platform:
-        actual = {single_platform}
+        actual.add(single_platform)
+        actual.add('/'.join(single_platform.split('/')[:2]))
     missing = set(required.split(',')) - actual
     if missing:
         raise ValueError(f'Missing image platforms: {sorted(missing)}')

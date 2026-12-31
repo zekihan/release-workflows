@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 
-def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *, labels=None):
+def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *, labels=None, variant=None):
     root = Path(directory) / 'layout'
     (root / 'blobs/sha256').mkdir(parents=True)
 
@@ -30,11 +30,14 @@ def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *
                 'org.opencontainers.image.version': '1.0.0',
                 'io.zekihan.build-inputs': 'fixture'}
     for arch in architectures:
-        config = document({'architecture': arch, 'os': 'linux', 'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
+        platform = {'os': 'linux', 'architecture': arch}
+        if variant:
+            platform['variant'] = variant
+        config = document({**platform, 'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
                            'config': {'Labels': defaults | (labels or {})}},
                           'application/vnd.oci.image.config.v1+json')
         manifests.append(document({'schemaVersion': 2, 'config': config, 'layers': [layer]},
-                                  'application/vnd.oci.image.manifest.v1+json', platform={'os': 'linux', 'architecture': arch}))
+                                  'application/vnd.oci.image.manifest.v1+json', platform=platform))
     index = document({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json', 'manifests': manifests},
                      'application/vnd.oci.image.index.v1+json')
     if not indexed:
