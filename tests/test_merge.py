@@ -54,6 +54,23 @@ class MergeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 namespace['merge_archives']([(source, '0' * 64)], first)
 
+    def test_local_archive_requires_consistent_build_labels_on_all_platforms(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py', 'merge_oci.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        for key, value in [('org.opencontainers.image.version', '0.9.0'),
+                           ('org.opencontainers.image.revision', 'b' * 40),
+                           ('io.zekihan.build-inputs', 'previous')]:
+            with self.subTest(label=key), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                amd = fixture_archive(root / 'amd', ('amd64',))
+                arm = fixture_archive(root / 'arm', ('arm64',), labels={key: value})
+                sources = [(path, hashlib.sha256(path.read_bytes()).hexdigest()) for path in (amd, arm)]
+                target = root / 'combined.tar'
+                namespace['merge_archives'](sources, target)
+                with self.assertRaisesRegex(ValueError, 'Inconsistent image build metadata'):
+                    namespace['inspect_image'](f'oci-archive:{target}')
+
     def test_native_single_manifest_archives_merge_without_attestations(self):
         namespace = {'__name__': 'test'}
         for script in ['policy.py', 'registry.py', 'merge_oci.py']:

@@ -13,6 +13,10 @@ def promote():
     fingerprint = os.environ['FINGERPRINT']
     if candidate['revision'] != sha or candidate['fingerprint'] != fingerprint:
         raise ValueError('Archive source identity does not match the requested publication')
+    if candidate['version'] != (os.environ['VERSION'] or sha):
+        raise ValueError('Archive version does not match the requested build')
+    if mode == 'declarative' and not version:
+        raise ValueError('Declarative publication requires a version')
     platform_rows = csv.reader(os.environ['PLATFORMS'].splitlines())
     platforms = (platform.strip() for row in platform_rows for platform in row)
     validate_platforms(candidate['index'], ','.join(filter(None, platforms)), candidate.get('platform'))

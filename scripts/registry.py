@@ -31,15 +31,27 @@ def inspect_image(reference, *, anonymous=False):
     default = {'os': 'linux', 'architecture': 'amd64'}
     platform = next((p for p in platforms if (p['os'], p['architecture']) == ('linux', 'amd64')),
                     platforms[0] if platforms else default)
-    args += ['--override-os', platform['os'], '--override-arch', platform['architecture']]
-    if platform.get('variant'):
-        args += ['--override-variant', platform['variant']]
-    metadata = json.loads(command([*args, '--no-tags', reference]))
-    labels = metadata.get('Labels') or {}
-    return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
-            'version': labels.get('org.opencontainers.image.version'),
-            'fingerprint': labels.get('io.zekihan.build-inputs'), 'index': index,
-            'platform': f"{metadata.get('Os')}/{metadata.get('Architecture')}"}
+
+    def inspect_platform(target):
+        options = ['--override-os', target['os'], '--override-arch', target['architecture']]
+        if target.get('variant'):
+            options += ['--override-variant', target['variant']]
+        metadata = json.loads(command([*args, *options, '--no-tags', reference]))
+        labels = metadata.get('Labels') or {}
+        return {'digest': metadata['Digest'], 'revision': labels.get('org.opencontainers.image.revision'),
+                'version': labels.get('org.opencontainers.image.version'),
+                'fingerprint': labels.get('io.zekihan.build-inputs'),
+                'platform': f"{metadata.get('Os')}/{metadata.get('Architecture')}"}
+
+    image = inspect_platform(platform)
+    if reference.startswith('oci-archive:'):
+        for other in platforms:
+            if other == platform:
+                continue
+            metadata = inspect_platform(other)
+            if any(metadata[key] != image[key] for key in ('revision', 'version', 'fingerprint')):
+                raise ValueError('Inconsistent image build metadata across platforms')
+    return image | {'index': index}
 
 
 def github(endpoint):

@@ -22,6 +22,14 @@ class PublicationTests(unittest.TestCase):
         self.assertCountEqual([destination for _, destination in writes],
                               ['docker://ghcr.io/owner/app:edge', 'docker://docker.io/owner/app:edge'])
 
+    def test_wrong_build_version_changes_neither_registry(self):
+        for mode in ('edge', 'release', 'declarative'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.run_publish(mode=mode, candidate_version='0.9.0', error=True), [])
+
+    def test_declarative_publication_requires_a_version_before_writing_edge(self):
+        self.assertEqual(self.run_publish(mode='declarative', version='', error=True), [])
+
     def test_declarative_dependency_refresh_preserves_release(self):
         existing = {f'{registry}/owner/app:1.0.0': self.meta('released') for registry in ['ghcr.io', 'docker.io']}
         writes = self.run_publish(mode='declarative', existing=existing)
@@ -53,7 +61,8 @@ class PublicationTests(unittest.TestCase):
         return {'digest': digest, 'revision': 'a' * 40, 'version': '1.0.0', 'fingerprint': 'f',
                 'index': {'manifests': [{'platform': {'os': 'linux', 'architecture': arch}} for arch in ['amd64', 'arm64']]}}
 
-    def run_publish(self, *, mode, existing=None, error=False, platforms='linux/amd64,linux/arm64', version=None):
+    def run_publish(self, *, mode, existing=None, error=False, platforms='linux/amd64,linux/arm64', version=None,
+                    candidate_version=None):
         namespace = {}
         for script in ['policy.py', 'registry.py']:
             exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
@@ -84,6 +93,7 @@ class PublicationTests(unittest.TestCase):
                 Path('artifact/image.tar').write_bytes(b'fixture')
                 if version is None:
                     version = '' if mode == 'edge' else '1.0.0'
+                candidate['version'] = candidate_version if candidate_version is not None else version or 'a' * 40
                 env = {'VERSION': version, 'IMAGE': 'app', 'MODE': mode,
                        'GITHUB_SHA': 'a' * 40, 'FINGERPRINT': 'f', 'PLATFORMS': platforms, 'PUBLIC_IMAGE': 'false',
                        'GITHUB_REF': 'refs/tags/v1.0.0' if mode == 'release' else 'refs/heads/main',
