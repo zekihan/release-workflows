@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 
-def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *, labels=None, variant=None):
+def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *, labels=None, variant=None,
+                    config_arch=None):
     root = Path(directory) / 'layout'
     (root / 'blobs/sha256').mkdir(parents=True)
 
@@ -33,7 +34,8 @@ def fixture_archive(directory, architectures=('amd64', 'arm64'), indexed=True, *
         platform = {'os': 'linux', 'architecture': arch}
         if variant:
             platform['variant'] = variant
-        config = document({**platform, 'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
+        config = document({**platform, 'architecture': config_arch or arch,
+                           'rootfs': {'type': 'layers', 'diff_ids': [layer['digest']]},
                            'config': {'Labels': defaults | (labels or {})}},
                           'application/vnd.oci.image.config.v1+json')
         manifests.append(document({'schemaVersion': 2, 'config': config, 'layers': [layer]},

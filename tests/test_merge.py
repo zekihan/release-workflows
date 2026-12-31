@@ -21,6 +21,15 @@ if not SKOPEO and os.environ.get('REQUIRE_SKOPEO') == '1':
 
 @unittest.skipUnless(SKOPEO, 'skopeo is required for native archive merge tests')
 class MergeTests(unittest.TestCase):
+    def test_archive_platforms_must_match_the_selected_image_configs(self):
+        namespace = {'__name__': 'test'}
+        for script in ['policy.py', 'registry.py']:
+            exec(compile((ROOT / 'scripts' / script).read_text(), script, 'exec'), namespace)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = fixture_archive(directory, ('amd64', 'arm64'), config_arch='amd64')
+            with self.assertRaisesRegex(ValueError, 'linux/arm64.*linux/amd64'):
+                namespace['inspect_image'](f'oci-archive:{archive}')
+
     def test_platform_variants_match_indexes_and_single_manifests(self):
         namespace = {'__name__': 'test'}
         for script in ['policy.py', 'registry.py']:
