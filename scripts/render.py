@@ -275,7 +275,18 @@ release = {
                       action('helm', **{'if': "${{ inputs.chart-path != '' }}", 'with': {'version': HELM_VERSION}}),
                       {'if': "${{ inputs.chart-path != '' }}", 'env': {'CHART_PATH': '${{ inputs.chart-path }}',
                           'CHART_NAME': '${{ inputs.chart-name }}', 'VERSION': '${{ inputs.version }}'},
-                       'run': 'helm package "$CHART_PATH" --version "$VERSION" --app-version "$VERSION" --destination dist\nhelm lint "dist/$CHART_NAME-$VERSION.tgz"\n'},
+                       'run': '''package="$CHART_NAME-$VERSION.tgz"
+if [[ -e "dist/$package" ]]; then
+  echo "Duplicate release asset name: $package" >&2
+  exit 1
+fi
+mkdir -p dist
+chart_dir=$(mktemp -d dist/chart.XXXXXXXX)
+trap 'rm -rf -- "$chart_dir"' EXIT
+helm package "$CHART_PATH" --version "$VERSION" --app-version "$VERSION" --destination "$chart_dir"
+helm lint "$chart_dir/$package"
+mv -- "$chart_dir/$package" dist/
+'''},
                       {'id': 'manifest', 'env': {'BINARIES': '${{ inputs.binaries }}'}, 'run': '''python3 - <<'PY'
 import hashlib, json, os, pathlib, shutil
 dest = pathlib.Path('release-assets')

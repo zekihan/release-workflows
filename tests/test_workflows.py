@@ -191,6 +191,36 @@ class ReleaseBuildTests(unittest.TestCase):
         self.assertEqual(step.get('env', {}).get('GORELEASER_CURRENT_TAG'), '${{ github.ref_name }}')
 
     @unittest.skipUnless(shutil.which('helm'), 'helm is required for chart build tests')
+    def test_chart_packaging_preserves_existing_release_archives(self):
+        step = next(step for step in self.steps if 'helm package ' in step.get('run', ''))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            chart = root / 'charts/widget'
+            chart.mkdir(parents=True)
+            (chart / 'Chart.yaml').write_text('apiVersion: v2\nname: widget\nversion: 0.1.0\n')
+            env = {'PATH': os.environ['PATH'], 'CHART_PATH': 'charts/widget', 'CHART_NAME': 'widget',
+                   'VERSION': '2.0.0', 'HELM_CONFIG_HOME': str(root / 'config'),
+                   'HELM_CACHE_HOME': str(root / 'cache'), 'KUBECONFIG': str(root / 'kubeconfig')}
+            command = ['bash', '-e', '-o', 'pipefail', '-c', step['run']]
+            package = root / 'dist/widget-2.0.0.tgz'
+            package.parent.mkdir()
+            package.write_bytes(b'binary archive')
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Duplicate release asset name: widget-2.0.0.tgz', result.stderr)
+            self.assertEqual(package.read_bytes(), b'binary archive')
+
+            result = subprocess.run(command, cwd=root, env=env | {'CHART_NAME': 'other'}, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(package.read_bytes(), b'binary archive')
+
+            binary = package.rename(root / 'dist/widget-linux-amd64.tgz')
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(package.is_file())
+            self.assertEqual(binary.read_bytes(), b'binary archive')
+
+    @unittest.skipUnless(shutil.which('helm'), 'helm is required for chart build tests')
     def test_chart_lint_checks_the_packaged_release_metadata(self):
         step = next(step for step in self.steps if 'helm package ' in step.get('run', ''))
         with tempfile.TemporaryDirectory() as directory:
