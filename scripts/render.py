@@ -202,7 +202,7 @@ image = {
                           'build-args': 'VERSION=${{ inputs.version || github.sha }}',
                           'labels': 'org.opencontainers.image.revision=${{ github.sha }}\norg.opencontainers.image.version=${{ inputs.version || github.sha }}\nio.zekihan.build-inputs=${{ inputs.fingerprint }}\n',
                           'cache-from': 'type=gha,scope=${{ inputs.image }}', 'cache-to': 'type=gha,mode=max,scope=${{ inputs.image }}'}}),
-                      {'id': 'checksum', 'run': 'echo "sha256=$(sha256sum "$RUNNER_TEMP/image.tar" | cut -d " " -f 1)" >> "$GITHUB_OUTPUT"'},
+                      {'id': 'checksum', 'run': 'checksum=$(sha256sum < "$RUNNER_TEMP/image.tar")\necho "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"\n'},
                       action('upload', **{'id': 'artifact', 'with': {'name': 'image-${{ inputs.image }}', 'path': '${{ runner.temp }}/image.tar',
                                                                   'if-no-files-found': 'error', 'retention-days': 7}})]},
         'publish': {'needs': 'build', 'runs-on': '${{ inputs.runs-on }}', 'timeout-minutes': 30,

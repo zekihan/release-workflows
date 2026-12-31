@@ -174,6 +174,23 @@ class GoChecksTests(unittest.TestCase):
 
 
 class ImageBuildTests(unittest.TestCase):
+    def test_checksum_step_only_succeeds_with_a_hashed_archive(self):
+        jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
+        for job in ('build', 'build-arm'):
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                step = next(step for step in jobs[job]['steps'] if step.get('id') == 'checksum')
+                output = Path(directory) / 'outputs'
+                output.touch()
+                env = {'PATH': os.environ['PATH'], 'RUNNER_TEMP': directory, 'GITHUB_OUTPUT': str(output)}
+                command = ['bash', '-ec', step['run']]
+                result = subprocess.run(command, cwd=directory, env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output.read_text(), '')
+
+                (Path(directory) / 'image.tar').write_bytes(b'fixture')
+                subprocess.run(command, cwd=directory, env=env, check=True)
+                self.assertEqual(output.read_text(), f"sha256={hashlib.sha256(b'fixture').hexdigest()}\n")
+
     def test_smoke_copy_uses_native_platform_when_goarch_is_set(self):
         jobs = yaml.safe_load((WORKFLOWS / 'image.yaml').read_text())['jobs']
         stubs = '''sudo() { :; }
